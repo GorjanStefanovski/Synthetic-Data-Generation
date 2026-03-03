@@ -1,0 +1,210 @@
+import json
+import random
+import os
+import time
+from openai import OpenAI
+from typing import List
+
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY")
+client = OpenAI(
+    base_url="https://openrouter.ai/api/v1",
+    api_key=OPENROUTER_API_KEY,
+)
+
+def call_llm(prompt: str, system_prompt: str = "", model_name: str = "google/gemini-2.5-flash") -> str:
+    """
+    Calls an LLM via the OpenRouter API.
+    """
+    try:
+        response = client.chat.completions.create(
+            model=model_name,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.2,
+            max_tokens=1500,
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        print(f"\n[!] Error calling OpenRouter: {e}")
+        return "FAIL"
+
+
+def generate_base_text(facts_triples: List[str], perfect_seeds: List[str], topic: str) -> str:
+    system_prompt = (
+        "You are an expert Macedonian linguist and educational author. "
+        "Your task is to write a highly accurate, grammatically perfect educational text in Macedonian. "
+        "CRITICAL: Output ONLY the educational text. Do not write 'Еве го текстот' or any introductions/conclusions."
+    )
+
+    few_shot_examples = "\n\n".join([f"Example {i + 1}:\n{seed}" for i, seed in enumerate(perfect_seeds)])
+    facts_str = "\n".join([f"- {fact}" for fact in facts_triples])
+
+    prompt = f"""
+    Here are examples of the tone, style, and grammar required for the Macedonian educational text. 
+    Pay attention to the academic but accessible tone:
+    {few_shot_examples}
+
+    Now, write a new educational text about "{topic}".
+    You MUST ONLY use the following facts. Do not invent outside information.
+
+    FACTS TO INCLUDE:
+    {facts_str}
+
+    Output the final text strictly in Macedonian. NO INTRODUCTIONS.
+    """
+
+    return call_llm(prompt, system_prompt)
+
+
+def evolve_text(base_text: str, evolution_type: str) -> str:
+    system_prompt = (
+        "You are an expert Macedonian curriculum designer. "
+        "CRITICAL: Output ONLY the requested Macedonian text. No pleasantries, no markdown blocks, no 'Еве го препишаниот текст'."
+    )
+
+    prompts = {
+        "deepen": f"Rewrite the following Macedonian text to be suitable for a university-level textbook. Use advanced terminology, but do NOT change the underlying facts.\n\nText:\n{base_text}",
+
+        "simplify": f"Rewrite the following Macedonian text so it can be easily understood by a 10-year-old. Use simple vocabulary and short sentences. Maintain the core facts.\n\nText:\n{base_text}"
+    }
+
+    prompt = prompts.get(evolution_type, prompts["deepen"])
+    return call_llm(prompt, system_prompt)
+
+
+def filter_generation(text: str) -> bool:
+    """
+    Acts as the 'Critic'. Now uses Chain-of-Thought to avoid falsely failing good texts.
+    """
+    system_prompt = "You are an evaluator for the Macedonian language."
+
+    prompt = f"""
+    Evaluate the following text for use in a Macedonian school textbook.
+
+    Text to evaluate:
+    {text}
+
+    Check for:
+    1. Serbian/Bulgarian loanwords (e.g., 'tačno', 'obavezno').
+    2. Severe grammatical errors.
+    3. LLM boilerplate (e.g., "Еве го текстот").
+
+    First, write 1 short sentence analyzing the text quality.
+    Then, on a new line, write exactly 'STATUS: PASS' if it is acceptable, or 'STATUS: FAIL' if it violates the rules above.
+    """
+
+    judgment = call_llm(prompt, system_prompt, model_name="google/gemini-2.5-flash").strip()
+
+    print(f"   [Critic]: {judgment.split('STATUS:')[0].strip()}")
+
+    return "STATUS: PASS" in judgment.upper()
+
+
+def load_golden_seeds_from_jsonl(file_paths: List[str], num_seeds: int = 3) -> List[str]:
+    all_texts = []
+    for path in file_paths:
+        if not os.path.exists(path):
+            continue
+
+        with open(path, 'r', encoding='utf-8') as f:
+            for line in f:
+                if not line.strip(): continue
+                try:
+                    record = json.loads(line)
+                    text = record.get("text", "").strip()
+                    word_count = len(text.split())
+                    if 40 < word_count < 150:
+                        all_texts.append(text)
+                except json.JSONDecodeError:
+                    continue
+
+    if not all_texts:
+        raise ValueError("Could not find suitable text in the provided JSONL files.")
+
+    return random.sample(all_texts, min(num_seeds, len(all_texts)))
+
+
+def get_random_record_for_augmentation(file_paths: List[str]) -> str:
+    seeds = load_golden_seeds_from_jsonl(file_paths, num_seeds=50)
+    return random.choice(seeds)
+
+
+def run_gap_filling_pipeline(missing_topic: dict, jsonl_files: List[str]):
+    print(f"\n--- SCENARIO 1: Filling Missing Data for '{missing_topic['topic']}' ---")
+    perfect_seeds = load_golden_seeds_from_jsonl(jsonl_files, num_seeds=2)
+
+    print("1. Generating base text...")
+    base_text = generate_base_text(missing_topic['facts'], perfect_seeds, missing_topic['topic'])
+
+    if not filter_generation(base_text):
+        print("-> [!] Base text failed quality filter. Discarding.")
+        return []
+
+    print("-> Base text passed quality checks!")
+    return [{"role": "base", "text": base_text}]
+
+
+def run_augmentation_pipeline(jsonl_files: List[str]):
+    print(f"\n--- SCENARIO 2: Augmenting Sparse Data ---")
+    original_text = get_random_record_for_augmentation(jsonl_files)
+    print(f"Original Text snippet: {original_text[:80]}...\n")
+
+    generated_dataset = [{"role": "original", "text": original_text}]
+
+    print("2. Evolving the original text into different complexities...")
+    for evo_type in ["deepen", "simplify"]:
+        evolved_text = evolve_text(original_text, evo_type)
+
+        if filter_generation(evolved_text):
+            generated_dataset.append({"role": evo_type, "text": evolved_text})
+            print(f"-> Successfully generated '{evo_type}' variation.")
+        else:
+            print(f"-> [!] '{evo_type}' variation failed quality filter.")
+
+    return generated_dataset
+
+
+# EXECUTION
+if __name__ == "__main__":
+    my_golden_datasets = [
+        "fizika_7mo_standardized_dataset.jsonl",
+        "geografija_7_standardized_dataset.jsonl",
+        "gragansko_8_standardized_dataset.jsonl",
+        "hemija_7_standardized_dataset.jsonl",
+        "makedonski_jazik_7mo_standardized_dataset.jsonl.jsonl",
+        "muzicko_8mo_standardized_dataset.jsonl"
+    ]
+
+    TARGET_EXAMPLES = 150
+    generated_count = 0
+    output_filename = "synthetic_dataset_sample.jsonl"
+
+
+    with open(output_filename, "w", encoding="utf-8") as outfile:
+        while generated_count < TARGET_EXAMPLES:
+            print(f"Progress: {generated_count}/{TARGET_EXAMPLES} examples")
+
+            try:
+                results = run_augmentation_pipeline(my_golden_datasets)
+            except Exception as e:
+                print(f"[!] Critical pipeline error: {e}. Retrying...")
+                time.sleep(5)
+                continue
+
+            synthetic_results = [res for res in results if res.get("role") != "original"]
+
+            for item in synthetic_results:
+                json.dump(item, outfile, ensure_ascii=False)
+                outfile.write("\n")
+                outfile.flush()
+
+                generated_count += 1
+                if generated_count >= TARGET_EXAMPLES:
+                    break
+
+            time.sleep(2)
+
+    print(f"\nFinished! Successfully generated {generated_count} synthetic examples.")
+    print(f"Data saved to: {output_filename}")
