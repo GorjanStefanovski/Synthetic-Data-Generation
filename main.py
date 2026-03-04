@@ -4,6 +4,9 @@ import os
 import time
 from openai import OpenAI
 from typing import List
+from dotenv import load_dotenv
+
+load_dotenv()
 
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY")
 client = OpenAI(
@@ -11,7 +14,9 @@ client = OpenAI(
     api_key=OPENROUTER_API_KEY,
 )
 
-def call_llm(prompt: str, system_prompt: str = "", model_name: str = "google/gemini-2.5-flash") -> str:
+
+#
+def call_llm(prompt: str, system_prompt: str = "", model_name: str = "arcee-ai/trinity-large-preview:free") -> str:
     """
     Calls an LLM via the OpenRouter API.
     """
@@ -22,8 +27,8 @@ def call_llm(prompt: str, system_prompt: str = "", model_name: str = "google/gem
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt}
             ],
-            temperature=0.2,
-            max_tokens=1500,
+            temperature=0.4,#za primerite za reasoning i examples 0.4 inaku ostanuva na 0.2
+            max_tokens=1500
         )
         return response.choices[0].message.content
     except Exception as e:
@@ -74,6 +79,83 @@ def evolve_text(base_text: str, evolution_type: str) -> str:
     return call_llm(prompt, system_prompt)
 
 
+
+def generate_reasoning_and_examples(base_text: str, context_type: str) -> str:
+    system_prompt=(
+        #obid 2
+        "You are an expert educator. Your goal is to explain concepts clearly in Macedonian."
+        "CRITICAL: Output ONLY the requested Macedonian text. No pleasantries."
+    )
+
+    prompts={
+        # --- REASONING (Логика) ---
+        "reasoning": f"""
+            TASK: Explain the logic behind the following fact in Macedonian.
+
+            INPUT FACT: "{base_text}"
+
+            INSTRUCTIONS:
+            1. Start directly with the explanation. Do not say "Here is the explanation".
+            2. Use words like "Ова се случува бидејќи...", "Причината за ова е...", "Следствено...".
+            3. Keep it academic but clear for a student.
+            4. Focus on CAUSE -> EFFECT.
+
+            OUTPUT (Macedonian only):
+            """,
+
+        # --- SCENARIO (Пример) ---
+        "scenario": f"""
+            TASK: Create a concrete real-world example based on the following fact in Macedonian.
+
+            INPUT FACT: "{base_text}"
+
+            INSTRUCTIONS:
+            1. Start directly with the scenario.
+            2. Use a specific setting (e.g., "Замислете дека возите велосипед...", "Кога ставате шеќер во чај...").
+            3. Connect the scenario back to the fact.
+            4. Make it relatable for a 13-15 year old student.
+
+            OUTPUT (Macedonian only):
+            """
+    }
+
+    selected_prompt = prompts.get(context_type, prompts["reasoning"])
+    return call_llm(selected_prompt, system_prompt)
+
+
+
+def filter_for_reasoning(text:str,context_type:str="general")->bool:
+    """
+        Evaluates quality based on the type of content (reasoning vs scenario).
+        """
+    system_prompt = "You are a quality control bot for a Macedonian educational dataset. Reply ONLY with PASS or FAIL."
+
+    # Специфични правила за секој тип
+    if context_type == "reasoning":
+        criteria = "1. Must explain WHY/HOW (logic). 2. Must be formal Macedonian. 3. No Serbian, Bulgarian just Macedonian words."
+    elif context_type == "scenario":
+        criteria = "1. Must be a concrete example/story. 2. Must not be just a definition. 3. Proper Macedonian."
+    else:
+        criteria = "1. Must be grammatically correct Macedonian. 2. No hallucinations."
+
+    prompt = f"""
+        Evaluate this text against the criteria below.
+
+        TEXT: "{text}"
+
+        CRITERIA:
+        {criteria}
+
+        If it meets the criteria, reply 'PASS'.
+        If it fails (bad language, wrong logic, or wrong format), reply 'FAIL'.
+        """
+
+
+    judgment = call_llm(prompt, system_prompt, model_name="arcee-ai/trinity-large-preview:free").strip()
+    return "PASS" in judgment.upper()
+
+
+
 def filter_generation(text: str) -> bool:
     """
     Acts as the 'Critic'. Now uses Chain-of-Thought to avoid falsely failing good texts.
@@ -95,7 +177,7 @@ def filter_generation(text: str) -> bool:
     Then, on a new line, write exactly 'STATUS: PASS' if it is acceptable, or 'STATUS: FAIL' if it violates the rules above.
     """
 
-    judgment = call_llm(prompt, system_prompt, model_name="google/gemini-2.5-flash").strip()
+    judgment = call_llm(prompt, system_prompt, model_name="arcee-ai/trinity-large-preview:free").strip()
 
     print(f"   [Critic]: {judgment.split('STATUS:')[0].strip()}")
 
@@ -166,6 +248,28 @@ def run_augmentation_pipeline(jsonl_files: List[str]):
     return generated_dataset
 
 
+def run_augmentation_pipeline_second(jsonl_files: List[str]):
+    print(f"\n--- SCENARIO: Generating Advanced Context (Reasoning & Scenarios) ---")
+    original_text = get_random_record_for_augmentation(jsonl_files)
+    print(f"Original Text snippet: {original_text[:100]}...\n")
+
+    generated_dataset = [{"role": "original", "text": original_text}]
+
+    new_types = ["reasoning", "scenario"]
+
+    print("2. Generating advanced context...")
+
+    for ctx_type in new_types:
+        new_content = generate_reasoning_and_examples(original_text, ctx_type)
+        if filter_for_reasoning(new_content):
+            generated_dataset.append({"role": ctx_type, "text": new_content})
+            print(f"-> Successfully generated '{ctx_type}' context.")
+        else:
+            print(f"-> [!] '{ctx_type}' failed quality filter.")
+
+    return generated_dataset
+
+
 # EXECUTION
 if __name__ == "__main__":
     my_golden_datasets = [
@@ -179,7 +283,7 @@ if __name__ == "__main__":
 
     TARGET_EXAMPLES = 150
     generated_count = 0
-    output_filename = "synthetic_dataset_sample.jsonl"
+    output_filename = "synthetic_dataset_sample_arceeAI_obid.jsonl"
 
 
     with open(output_filename, "w", encoding="utf-8") as outfile:
@@ -187,7 +291,7 @@ if __name__ == "__main__":
             print(f"Progress: {generated_count}/{TARGET_EXAMPLES} examples")
 
             try:
-                results = run_augmentation_pipeline(my_golden_datasets)
+                results = run_augmentation_pipeline_second(my_golden_datasets)
             except Exception as e:
                 print(f"[!] Critical pipeline error: {e}. Retrying...")
                 time.sleep(5)

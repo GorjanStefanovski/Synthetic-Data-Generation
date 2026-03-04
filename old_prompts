@@ -1,0 +1,40 @@
+  '''
+        Ovie isto spagjaat vo obid 1 so stariot judge
+        # --- 1. REASONING (Логичко размислување - „Зошто?“) ---
+        "reasoning": f"""
+            Analyze the concept provided in the text.
+            Write a logical, step-by-step explanation in Macedonian of WHY this is true or how it works.
+
+            - If Science (Physics/Chem/Geo): Explain the cause and effect or natural laws.
+            - If Civics/History: Explain the social rationale or consequences.
+            - If Music/Art: Explain the emotional or structural logic behind the theory.
+
+            Input Text:
+            "{base_text}"
+
+            Output the explanation in clear, academic Macedonian.
+            """,
+
+        # --- 2. REAL-WORLD SCENARIO (Практичен пример - „Каде?“) ---
+        "scenario": f"""
+            Take the abstract concept described in the text and translate it into a concrete, real-world example.
+
+            - Do NOT just repeat the definition.
+            - Create a specific scenario (e.g., "Imagine a car on ice...", "Think of a local election...", "Listening to a sad song...").
+            - Explain how the concept applies in that specific situation.
+
+            Input Text:
+            "{base_text}"
+
+            Output the scenario in vivid, descriptive Macedonian.
+            """
+            '''
+
+
+
+
+     #Obid 1 so ovoj system prompt ne tolku dobar dva primeri samo no da se napomene deka se ocenuvani so stariot judge
+        #"You are an expert Macedonian curriculum designer. "
+        #"Your expertise covers Natural Sciences, Social Sciences (Civics), Languages, and Arts. "
+        #"Your goal is to explain concepts through logic (reasoning) and practical application (scenarios). "
+        #"CRITICAL: Output ONLY the requested Macedonian text. No pleasantries."
