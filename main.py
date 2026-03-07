@@ -312,58 +312,6 @@ def generate_questions_from_text(base_text: str,num_questions: int=2)->list:
 
 
 
-def first_judge_question_relevance(base_text: str, question: str) -> dict:
-    """
-        Acts as Judge 1. Evaluates if the generated question is relevant,
-        answerable from the text, and grammatically correct.
-        Uses a DIFFERENT model to avoid self-preference bias.
-    """
-    system_prompt = (
-        "You are an impartial, strict evaluator for Macedonian educational materials. "
-        "Your job is to catch logical fallacies, bad grammar, or questions that cannot be answered by the text. "
-        "CRITICAL: Output ONLY a valid JSON object. No markdown, no pleasantries."
-    )
-
-    prompt = f"""
-        Evaluate the following QUESTION based on the provided TEXT.
-
-        TEXT: "{base_text}"
-        QUESTION: "{question}"
-
-        CRITERIA FOR APPROVAL:
-        1. Relevance: Is the question directly answerable using ONLY the provided text? (If it requires outside knowledge, it fails).
-        2. Language: Is it written in standard, grammatically correct Macedonian? (No Serbian/Bulgarian loanwords).
-        3. Clarity: Does the question make sense for a 7th/8th-grade student?
-        4. Non-Trivial: Is the question too obvious or a simple copy-paste of the text? (If it requires ZERO thinking from the student, it MUST FAIL).
-        5. Format: If the question starts with "Што мислите..." or "Дали знаете...", it MUST FAIL. It must be a direct educational question.
-
-        Return a JSON object with two keys:
-        - "is_approved": true if it meets ALL criteria, false otherwise.
-        - "reason": A short 1-sentence explanation in Macedonian of why you approved or rejected it.
-
-        OUTPUT FORMAT (Strictly JSON):
-        {{"is_approved": true, "reason": "Текстот јасно го содржи одговорот на ова прашање и е граматички точно."}}
-        """
-
-    # Користиме различен модел за објективна проценка
-    response_text=call_llm(prompt,system_prompt,model_name="meta-llama/llama-3.3-70b-instruct")
-
-    # Чистење на излезот од евентуални markdown блокови
-    clean_response = response_text.strip().strip('```json').strip('```').strip()
-
-    try:
-        result=json.loads(clean_response)
-
-        if "is_approved" in result and "reason" in result:
-            return result
-        else:
-            return {"is_approved": False, "reason": "Судијата не врати правилен JSON формат."}
-    except json.JSONDecodeError:
-        print(f"   [!] Error parsing JSON from Judge 1: {clean_response}")
-        return {"is_approved": False, "reason": "Грешка при парсирање на одговорот од судијата."}
-
-
-
 def generate_answer(question: str) -> str:
     """
         Generates an answer to the approved question using the model's internal knowledge.
@@ -396,20 +344,92 @@ def generate_answer(question: str) -> str:
 
 
 
-def second_judge_answer_correctness(question:str, answer: str) -> dict:
+def council_vote(prompt: str, system_prompt: str) -> dict:
     """
-        Acts as Judge 2. Evaluates if the generated answer correctly,
-        accurately, and appropriately answers the question.
-        Uses an independent model.
+        Ја праќа истата задача до 3 различни модели (Council).
+        Враќа PASS ако најмалку 2 од 3 гласаат 'true' (Majority Vote).
     """
+    council_models = [
+        "anthropic/claude-3-haiku",
+        "meta-llama/llama-3.3-70b-instruct",
+        "qwen/qwen-2.5-72b-instruct"
+    ]
 
+    votes=[]
+    reasons=[]
+    approved_count=0
+
+    for model in council_models:
+        response_text=call_llm(prompt,system_prompt,model_name=model)
+        clean_response=response_text.strip().strip('```json').strip('```').strip()
+
+        model_name=model.split('/')[1]
+
+        try:
+            result=json.loads(clean_response)
+            vote=result.get("is_approved",False)
+            reason = result.get("reason", "Нема причина.")
+
+            votes.append(vote)
+            reasons.append(f"[{model_name}]: {reason}")
+
+            if vote:
+                approved_count+=1
+        except json.JSONDecodeError:
+            votes.append(False)
+            reasons.append(f"[{model_name}]: Failed to parse JSON.")
+
+        is_majority_approved=approved_count>=2
+        combined_reasoning=" | ".join(reasons)
+
+    print(f"         [Гласање] Резултат: {approved_count}/3 'ЗА'.")
+
+    return {
+        "is_approved": is_majority_approved,
+        "reason": combined_reasoning
+    }
+
+
+
+
+
+def first_judge_question_relevance(base_text: str, question: str) -> dict:
+    system_prompt = (
+        "You are an impartial, strict evaluator for Macedonian educational materials. "
+        "Your job is to catch logical fallacies, bad grammar, or questions that cannot be answered by the text. "
+        "CRITICAL: Output ONLY a valid JSON object. No markdown, no pleasantries."
+    )
+    prompt = f"""
+        Evaluate the following QUESTION based on the provided TEXT.
+
+        TEXT: "{base_text}"
+        QUESTION: "{question}"
+
+        CRITERIA FOR APPROVAL:
+        1. Relevance: Is the question answerable using the text? (Note: Conceptual 'Why/How' questions are allowed to require basic logical inference based on the text).
+        2. Language: Is it written in standard, grammatically correct Macedonian? (No Serbian/Bulgarian loanwords).
+        3. Clarity: Does the question make sense for a 7th/8th-grade student?
+        4. Non-Trivial: Is the question too obvious or a simple copy-paste of the text? (If it requires ZERO thinking from the student, it MUST FAIL).
+        5. Format: If the question starts with "Што мислите..." or "Дали знаете...", it MUST FAIL. It must be a direct educational question.
+
+        Return a JSON object with two keys:
+        - "is_approved": true if it meets ALL criteria, false otherwise.
+        - "reason": A short 1-sentence explanation in Macedonian.
+
+        OUTPUT FORMAT (Strictly JSON):
+        {{"is_approved": true, "reason": "Текстот јасно го содржи одговорот..."}}
+        """
+    return council_vote(prompt, system_prompt)
+
+
+
+
+def second_judge_answer_correctness(question: str, answer: str) -> dict:
     system_prompt = (
         "You are an impartial, strict educational evaluator in Macedonia. "
-        "Your job is to verify that answers to questions are factually correct, "
-        "age-appropriate (grades 7-8), and written in standard Macedonian. "
+        "Your job is to verify that answers to questions are factually correct. "
         "CRITICAL: Output ONLY a valid JSON object. No markdown blocks."
     )
-
     prompt = f"""
         Evaluate the following ANSWER to the given QUESTION.
 
@@ -419,93 +439,87 @@ def second_judge_answer_correctness(question:str, answer: str) -> dict:
         CRITERIA FOR APPROVAL:
         1. Factual Accuracy: Is the answer factually correct in the real world? (Hallucinations fail).
         2. Relevance: Does it directly answer the specific question asked?
-        3. Complexity: Is it suitable for a 13-14 year old student? (Not too academic, not too childish).
-        4. Language: Is it written in standard, grammatically correct Macedonian? (No Serbian/Bulgarian loanwords).
-        5. Natural Tone: Does the answer sound like a robotic AI? (If it uses overly robotic phrases, it MUST FAIL).
-        6. Completeness: Does the answer actually explain the 'Why/How', or does it just state a fact without context? If it lacks explanation, it MUST FAIL.
+        3. Complexity: Is it suitable for a 13-14 year old student?
+        4. Language: Is it written in standard, grammatically correct Macedonian?
+        5. Natural Tone: Does the answer sound overly robotic? (If yes, it MUST FAIL).
+        6. Completeness: If it's a 'Why' question, does it explain the reason? If it's a factual question, does it provide a direct answer?
 
         Return a JSON object with two keys:
         - "is_approved": true if it meets ALL criteria perfectly, false otherwise.
-        - "reason": A short 1-sentence explanation in Macedonian of why you approved or rejected it.
+        - "reason": A short 1-sentence explanation in Macedonian.
 
         OUTPUT FORMAT (Strictly JSON):
-        {{"is_approved": true, "reason": "Одговорот е точен, директен и користи соодветен речник за возраста."}}
+        {{"is_approved": true, "reason": "Одговорот е точен..."}}
         """
-
-    # Повторно користиме независен модел за да избегнеме пристрасност
-    response_text=call_llm(prompt,system_prompt,model_name="meta-llama/llama-3.3-70b-instruct")
-
-    # Чистење од markdown (на пр. ```json ... ```)
-    clean_response = response_text.strip().strip('```json').strip('```').strip()
-
-    try:
-        result=json.loads(clean_response)
-        if "is_approved" in result and "reason" in result:
-            return result
-        else:
-            return {"is_approved": False, "reason": "Судија 2 не врати правилен JSON формат."}
-    except json.JSONDecodeError:
-        print(f"   [!] Error parsing JSON from Judge 2: {clean_response}")
-        return {"is_approved": False, "reason": "Грешка при парсирање на одговорот од Судија 2."}
+    return council_vote(prompt, system_prompt)
 
 
-
-def run_qa_pipeline(original_text: str) -> list:
+def run_qa_pipeline(original_text: str) -> tuple:
     """
-        Го извршува целосниот циклус: Текст -> Прашања -> Судија 1 -> Одговор -> Судија 2.
-        Враќа листа од валидни QA (Question-Answer) речници спремни за зачувување во JSONL.
+    Враќа tuple од (approved_qa_pairs, rejected_qa_pairs)
     """
+    approved_qa_pairs = []
+    rejected_qa_pairs = []
 
-    approved_qa_pairs=[]
     print("\n--- Стартување на QA Pipeline ---")
     print(f"Контекст: {original_text[:80]}...")
 
-    questions=generate_questions_from_text(original_text,num_questions=2)
+    questions = generate_questions_from_text(original_text, num_questions=2)
 
     if not questions:
-        print("   [!] Не се генерираа валидни прашања. Го прескокнуваме овој текст.")
-        return []
+        print("   [!] Не се генерираа валидни прашања.")
+        return approved_qa_pairs, rejected_qa_pairs
 
-    for idx,q in enumerate(questions):
+    for idx, q in enumerate(questions):
         print(f"\n   -> Проверка на Прашање {idx + 1}: {q}")
-
-        judge1_result=first_judge_question_relevance(original_text,q)
+        judge1_result = first_judge_question_relevance(original_text, q)
 
         if not judge1_result.get("is_approved"):
-            print(f"      [X] Отфрлено од Судија 1: {judge1_result.get('reason')}")
+            print(f"      [X] Отфрлено од Судија 1.")
+            rejected_qa_pairs.append({
+                "context": original_text,
+                "question": q,
+                "failed_at": "judge_1",
+                "council_reasons": judge1_result.get("reason", "")
+            })
             continue
 
         print("      [✓] Одобрено од Судија 1. Генерирам одговор...")
+        answer = generate_answer(q)
 
-        answer=generate_answer(q)
-
-        if not answer or answer=="FAIL":
+        if not answer or answer == "FAIL":
             print("      [!] Грешка при генерирање одговор.")
             continue
 
         print(f"      Одговор: {answer[:60]}...")
-
-        judge2_result=second_judge_answer_correctness(q,answer)
+        print("      Судија 2 евалуира...")
+        judge2_result = second_judge_answer_correctness(q, answer)
 
         if not judge2_result.get("is_approved"):
-            print(f"      [X] Отфрлено од Судија 2: {judge2_result.get('reason')}")
+            print(f"      [X] Отфрлено од Судија 2.")
+            rejected_qa_pairs.append({
+                "context": original_text,
+                "question": q,
+                "answer": answer,
+                "failed_at": "judge_2",
+                "council_reasons": judge2_result.get("reason", "")
+            })
             continue
 
         print("      [✓] Одобрено од Судија 2! Успешно спакувано.")
 
-        #Ако стигне до тука значи дека и прашањето и одговорот биле одобрени значи дека може да се направи question and answer pair
-        qa_pair={
-            "context":original_text,
-            "question":q,
-            "answer":answer,
-            "judge1_reasoning":judge1_result.get("reason",""),
-            "judge2_reasoning":judge2_result.get("reason","")
+        qa_pair = {
+            "context": original_text,
+            "question": q,
+            "answer": answer,
+            "judge1_reasoning": judge1_result.get("reason", ""),
+            "judge2_reasoning": judge2_result.get("reason", "")
         }
-
         approved_qa_pairs.append(qa_pair)
 
+    return approved_qa_pairs, rejected_qa_pairs
 
-    return approved_qa_pairs
+
 
 
 # EXECUTION
@@ -515,33 +529,42 @@ if __name__ == "__main__":
         "geografija_7_standardized_dataset.jsonl",
         "gragansko_8_standardized_dataset.jsonl",
         "hemija_7_standardized_dataset.jsonl",
-        "makedonski_jazik_7mo_standardized_dataset.jsonl",  # Ја тргнавме дуплата .jsonl екстензија
+        "makedonski_jazik_7mo_standardized_dataset.jsonl",
         "muzicko_8mo_standardized_dataset.jsonl"
     ]
 
-    TARGET_EXAMPLES = 150  # Стави помала бројка за првиот тест
+    TARGET_EXAMPLES = 150
     generated_count = 0
-    output_filename = "synthetic_qa_dataset_v3.jsonl"
 
-    with open(output_filename, "w", encoding="utf-8") as outfile:
+    output_filename = "synthetic_qa_council_v1.jsonl"
+    rejected_filename = "rejected_qa_council.jsonl"
+
+    # Отвораме двата фајла истовремено
+    with open(output_filename, "w", encoding="utf-8") as outfile, \
+            open(rejected_filename, "a", encoding="utf-8") as rejfile:
+
         while generated_count < TARGET_EXAMPLES:
             print(f"\n======================================")
             print(f"Вкупно генерирани: {generated_count}/{TARGET_EXAMPLES}")
 
             try:
-                # 1. Земаме по случаен избор еден текст податоците
                 original_text = get_random_record_for_augmentation(my_golden_datasets)
-
-                # 2. Го пуштаме низ новиот QA Pipeline
-                qa_results = run_qa_pipeline(original_text)
+                # Сега отпакуваме две листи
+                approved_results, rejected_results = run_qa_pipeline(original_text)
 
             except Exception as e:
                 print(f"[!] Критична грешка во pipeline-от: {e}. Обид повторно...")
                 time.sleep(2)
                 continue
 
+            # Ги зачувуваме ОДБИЕНИТЕ
+            for rej_item in rejected_results:
+                json.dump(rej_item, rejfile, ensure_ascii=False)
+                rejfile.write("\n")
+                rejfile.flush()
 
-            for item in qa_results:
+            # Ги зачувуваме ОДОБРЕНИТЕ
+            for item in approved_results:
                 json.dump(item, outfile, ensure_ascii=False)
                 outfile.write("\n")
                 outfile.flush()
@@ -550,8 +573,8 @@ if __name__ == "__main__":
                 if generated_count >= TARGET_EXAMPLES:
                     break
 
-
             time.sleep(1)
 
     print(f"\nГотово! Успешно генерирани {generated_count} QA примери.")
-    print(f"Податоците се зачувани во: {output_filename}")
+    print(f"Добрите податоци се зачувани во: {output_filename}")
+    print(f"Одбиените податоци се зачувани во: {rejected_filename}")
